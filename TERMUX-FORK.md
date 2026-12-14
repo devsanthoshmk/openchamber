@@ -31,3 +31,8 @@ starting the older version.
 The phone checks periodically through Termux's crontab while `crond` is running.
 It logs candidate builds to `.data/logs/updater.log`. After Android stops
 Termux, the next normal launcher start brings `crond` up again.
+
+For the initial installation only, `releases/activate-once` requests a cutover
+through the local scheduled activation script. It waits for the existing tmux
+server to have no active turns, background jobs, or reported terminals before
+requesting an orderly stop. Future releases activate on normal server starts.
