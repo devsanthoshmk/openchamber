@@ -82,6 +82,14 @@ implementation skills unless a specialized subsystem has to be interpreted.
 
 ## Validation
 
+- **Ground tests in real behavior.** Before writing a test, name a plausible failure in the
+  supported workflow, the observable result that would be wrong, and why existing checks would
+  miss it. Use the smallest test that exercises the conditions that can cause that failure. Run
+  the relevant parts of the system for real when their interaction determines the result. For a
+  bug fix, show that the regression fails before the fix and passes after it. Reuse or extend
+  existing coverage where it can prove the same behavior. Do not add tests that merely mirror
+  implementation details, repeat existing proof, or pass without exercising the failure they
+  claim to catch. Report what the evidence proves and any material gaps.
 - Use `package.json` scripts as the command source of truth. Which checks a change needs is in `openchamber-change-discipline`.
 - Before every commit of source changes, `bun run check:changed` passes (`scripts/check-changed.mjs` says what it runs). Fix the new findings; the pre-existing backlog stays out of scope unless the task is that cleanup. Never silence a rule, weaken severity, or launder types to make a check pass.
 - A correction becomes a check. When the maintainer or a reviewer corrects how code is written, the fix includes a lint rule (`tools/oxlint/openchamber`) that catches the same thing next time, with the reason in the rule's message; when the correction is about what the code does, the check is a test of that behavior (`openchamber-change-discipline`, *Test Design*), never a test that reads source as text. A line in a skill is for what no check can decide.

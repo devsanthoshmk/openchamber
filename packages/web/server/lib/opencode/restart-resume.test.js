@@ -62,6 +62,7 @@ describe('restart auto-resume fallback', () => {
         const journal = createInterruptedTurns(file);
         journal.observe(started);
         journal.close();
+        let busy = started.created;
         const resume = vi.fn(() => new Response(null, { status: 200 }));
         const fetchImpl = async (url, init) => {
           if (init.method === 'POST') return resume(url, init);
@@ -72,7 +73,7 @@ describe('restart auto-resume fallback', () => {
           if (url.endsWith('/child')) return Response.json({ id: 'child', parentID: sessionID });
           expect(url).toContain('/api/session/session-1');
           if (status === 'unavailable') return new Response(null, { status: 503 });
-          return Response.json({ data: { id: sessionID, time: { busy: 100, idle: status === 'completed' ? 101 : 99 } } });
+          return Response.json({ data: { id: sessionID, time: { busy, idle: status === 'completed' ? 101 : 99 } } });
         };
         const coldBoot = () => {
           const runtime = createRuntime(fetchImpl, { interruptedTurns: createInterruptedTurns(file) });
@@ -85,9 +86,26 @@ describe('restart auto-resume fallback', () => {
         expect(resume).toHaveBeenCalledTimes(status === 'interrupted' ? 1 : 0);
         if (status === 'interrupted') {
           expect(resume.mock.calls[0][0]).toMatch(/\/session-1\/synthetic$/);
-          coldBoot();
+          const replayBoot = coldBoot();
+          replayBoot.observeInterruptedTurnEvent(started);
+          replayBoot.dispose();
+          const resumedBoot = coldBoot();
           await vi.advanceTimersByTimeAsync(RESTART_RESUME_GRACE_MS);
           expect(resume).toHaveBeenCalledOnce();
+
+          // OpenCode accepted the continuation and started executing again.
+          busy = 200;
+          resumedBoot.observeInterruptedTurnEvent({
+            ...started, id: 'resumed', created: busy, durable: { aggregateID: sessionID, seq: 11 },
+          });
+          resumedBoot.dispose();
+          coldBoot();
+          await vi.advanceTimersByTimeAsync(RESTART_RESUME_GRACE_MS);
+          expect(resume).toHaveBeenCalledTimes(2);
+
+          coldBoot();
+          await vi.advanceTimersByTimeAsync(RESTART_RESUME_GRACE_MS);
+          expect(resume).toHaveBeenCalledTimes(2);
         }
       } finally {
         rmSync(directory, { recursive: true, force: true });

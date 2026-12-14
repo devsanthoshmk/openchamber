@@ -78,7 +78,8 @@ export function createInterruptedTurns(file: string, warn = console.warn) {
       if (event.type === 'session.execution.started' && typeof startedAt === 'number') {
         startup.delete(sessionId);
         useDatabase((db) => db.run(`INSERT INTO interrupted_turn (sessionId, startedAt, sequence)
-          VALUES (?, ?, ?) ON CONFLICT(sessionId) DO UPDATE SET startedAt = excluded.startedAt, sequence = excluded.sequence
+          VALUES (?, ?, ?) ON CONFLICT(sessionId) DO UPDATE SET
+          startedAt = excluded.startedAt, sequence = excluded.sequence, consumed = 0
           WHERE interrupted_turn.sequence < excluded.sequence`, [sessionId, startedAt, sequence]));
       } else if (event.type === 'session.inbox.enqueued' && isRecord(event.data.item) && event.data.item.type === 'user') {
         startup.delete(sessionId);
