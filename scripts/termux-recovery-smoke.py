@@ -11,6 +11,19 @@ import time
 from urllib.request import urlopen
 
 
+def stop_detached_children(state_home):
+    """Termux may spawn managed OpenCode outside the web server's group."""
+    marker = f"XDG_DATA_HOME={state_home}".encode()
+    for proc in Path("/proc").iterdir():
+        if not proc.name.isdecimal():
+            continue
+        try:
+            if marker in (proc / "environ").read_bytes().split(b"\0"):
+                os.kill(int(proc.name), signal.SIGKILL)
+        except OSError:
+            pass
+
+
 package, binary, scratch = map(Path, sys.argv[1:])
 scratch.mkdir()
 env = {
@@ -63,5 +76,9 @@ with (scratch / "server.log").open("w+") as log:
         try:
             server.wait(timeout=10)
         except subprocess.TimeoutExpired:
-            os.killpg(server.pid, signal.SIGKILL)
+            try:
+                os.killpg(server.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
             server.wait()
+        stop_detached_children(env["XDG_DATA_HOME"])

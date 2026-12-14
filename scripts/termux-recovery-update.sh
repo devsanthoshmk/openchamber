@@ -13,7 +13,15 @@ version=${1:-$(npm view @openchamber/web dist-tags.latest)}
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
 patch_commit=b733445
 release="$releases/$version-recovery-$patch_commit"
+select_release() {
+  if [[ $(readlink "$releases/current" || true) != "$release" ]]; then
+    ln -sfn "$release" "$releases/.next"
+    mv -Tf "$releases/.next" "$releases/current"
+    printf 'Staged OpenChamber %s with durable recovery for the next start.\n' "$version"
+  fi
+}
 if [[ -f "$release/.verified" ]]; then
+  select_release
   exit 0
 fi
 
@@ -24,12 +32,14 @@ cleanup() {
 }
 trap cleanup EXIT
 
-git -C "$source_repo" fetch --no-tags https://github.com/openchamber/openchamber.git "refs/tags/v$version"
-git -C "$source_repo" worktree add --detach "$scratch/source" FETCH_HEAD
+upstream_ref="refs/termux-update/v$version"
+git -C "$source_repo" fetch --no-tags https://github.com/openchamber/openchamber.git "refs/tags/v$version:$upstream_ref"
+git -C "$source_repo" worktree add --detach "$scratch/source" "$upstream_ref"
 git -C "$scratch/source" cherry-pick --no-commit "$patch_commit"
 
 test_tools="$scratch/test-tools"
 web="$scratch/source/packages/web"
+[[ $(node -p "require(process.argv[1]).version" "$web/package.json") == "$version" ]]
 schema_version=$(node -p "require(process.argv[1]).dependencies['@opencode/schema']" "$web/package.json")
 npm install --prefix "$test_tools" --no-audit --no-fund --ignore-scripts \
   typescript@5.9.3 vitest@4.1.4 zod@4.6.7 supertest@7 "@opencode/schema@$schema_version"
@@ -65,12 +75,11 @@ for (const file of ['server/runtime', 'server/lib/opencode/session-runtime', 'se
 }
 JS
 
-python3 "$source_repo/scripts/termux-recovery-smoke.py" "$package" "$app/.data/bin/opencode-bun-2.4.2" "$scratch/smoke"
+binary=${OPENCHAMBER_TERMUX_OPENCODE_BINARY:-"$app/.data/bin/opencode-bun-2.4.2"}
+python3 "$source_repo/scripts/termux-recovery-smoke.py" "$package" "$binary" "$scratch/smoke"
 
 # Publish only complete, verified installations. The live process keeps its own
 # resolved package path, so this change takes effect at its next normal start.
 touch "$scratch/release/.verified"
 mv -T "$scratch/release" "$release"
-ln -s "$release" "$releases/.next-$$"
-mv -Tf "$releases/.next-$$" "$releases/current"
-printf 'Staged OpenChamber %s with durable recovery for the next start.\n' "$version"
+select_release

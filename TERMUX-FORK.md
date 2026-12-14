@@ -20,6 +20,14 @@ previous selection in place.
 
 Verified packages are staged under `~/acode/apps/openchamber/releases`. The
 server launcher resolves `releases/current` once per start, so staging an update
-does not interrupt a running server. To use the original local package on the
-next launch, set `OPENCHAMBER_TERMUX_STOCK=1`. Keep a backup before switching
-between versions that may migrate application data.
+does not interrupt a running server. Before the first launch of each build, the
+phone saves its OpenChamber state under `backups/`, excluding model downloads,
+binaries, logs, and temporary runtime files. The updater keeps the OpenCode
+binary and its separate data location unchanged. To use the original local
+package on the next launch, set `OPENCHAMBER_TERMUX_STOCK=1`. If a newer version
+changed the data format, stop the server and restore the matching backup before
+starting the older version.
+
+The phone checks periodically through Termux's crontab while `crond` is running.
+It logs candidate builds to `.data/logs/updater.log`. After Android stops
+Termux, the next normal launcher start brings `crond` up again.
