@@ -61,7 +61,7 @@ def activate():
     try:
         health = read("/health")
         old_version = health["openchamberVersion"]
-        if old_version == version and health.get("isOpenCodeReady") is True:
+        if old_version == version and health.get("isOpenCodeReady") is True and request.stat().st_size == 0:
             request.unlink(missing_ok=True)
             return
         for route, expected in (
