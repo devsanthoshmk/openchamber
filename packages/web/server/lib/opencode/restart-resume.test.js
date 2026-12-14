@@ -1,7 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SessionMessage } from '@opencode/schema';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 import { createSessionRuntime, RESTART_RESUME_GRACE_MS } from './session-runtime.js';
+import { createInterruptedTurns } from './interrupted-turns.js';
 import { translateWireEvent } from '../event-stream/translate-v2.js';
 
 const RETRY_MS = 15 * 1000;
@@ -38,6 +42,104 @@ describe('restart auto-resume fallback', () => {
     for (const runtime of runtimes) runtime.dispose();
     runtimes.length = 0;
     vi.useRealTimers();
+  });
+
+  it.each(['interrupted', 'completed', 'already running', 'active child', 'unavailable'])(
+    'reconciles a persisted turn after a cold start: %s',
+    async (status) => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const directory = mkdtempSync(join(tmpdir(), 'interrupted-turn-'));
+      try {
+        const file = join(directory, 'turns.sqlite');
+        const sessionID = 'session-1';
+        const started = {
+          type: 'session.execution.started',
+          id: 'started',
+          created: 100,
+          durable: { aggregateID: sessionID, seq: 10 },
+          data: { sessionID },
+        };
+        const journal = createInterruptedTurns(file);
+        journal.observe(started);
+        journal.close();
+        const resume = vi.fn(() => new Response(null, { status: 200 }));
+        const fetchImpl = async (url, init) => {
+          if (init.method === 'POST') return resume(url, init);
+          if (url.endsWith('/active')) {
+            if (status === 'active child') return Response.json({ child: { type: 'running' } });
+            return Response.json(status === 'already running' ? { [sessionID]: { type: 'running' } } : {});
+          }
+          if (url.endsWith('/child')) return Response.json({ id: 'child', parentID: sessionID });
+          expect(url).toContain('/api/session/session-1');
+          if (status === 'unavailable') return new Response(null, { status: 503 });
+          return Response.json({ data: { id: sessionID, time: { busy: 100, idle: status === 'completed' ? 101 : 99 } } });
+        };
+        const coldBoot = () => {
+          const runtime = createRuntime(fetchImpl, { interruptedTurns: createInterruptedTurns(file) });
+          runtime.adoptRunningSessions([], Date.now());
+          return runtime;
+        };
+        coldBoot();
+        if (status === 'interrupted') coldBoot();
+        await vi.advanceTimersByTimeAsync(RESTART_RESUME_GRACE_MS);
+        expect(resume).toHaveBeenCalledTimes(status === 'interrupted' ? 1 : 0);
+        if (status === 'interrupted') {
+          expect(resume.mock.calls[0][0]).toMatch(/\/session-1\/synthetic$/);
+          coldBoot();
+          await vi.advanceTimersByTimeAsync(RESTART_RESUME_GRACE_MS);
+          expect(resume).toHaveBeenCalledOnce();
+        }
+      } finally {
+        rmSync(directory, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it('cancels managed restart recovery when the turn settles during the grace period', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const directory = mkdtempSync(join(tmpdir(), 'interrupted-turn-'));
+    try {
+      const fetchImpl = vi.fn();
+      const runtime = createRuntime(fetchImpl, { interruptedTurns: createInterruptedTurns(join(directory, 'turns.sqlite')) });
+      const data = { sessionID: 'session-1' };
+      runtime.observeInterruptedTurnEvent({
+        type: 'session.execution.started', created: 100, durable: { aggregateID: data.sessionID, seq: 1 }, data,
+      });
+      markBusy(runtime, data.sessionID);
+      runtime.interruptBusySessionsAfterRestart();
+      runtime.observeInterruptedTurnEvent({
+        type: 'session.execution.succeeded', durable: { aggregateID: data.sessionID, seq: 2 }, data,
+      });
+      await vi.advanceTimersByTimeAsync(RESTART_RESUME_GRACE_MS);
+      expect(fetchImpl).not.toHaveBeenCalled();
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('gives a new user turn its own recovery budget', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'interrupted-turn-'));
+    try {
+      const file = join(directory, 'turns.sqlite');
+      const journal = createInterruptedTurns(file);
+      const data = { sessionID: 'session-1' };
+      const observe = (type, sequence, details = data) => journal.observe({
+        type, created: sequence * 100, durable: { aggregateID: data.sessionID, seq: sequence }, data: details,
+      });
+      observe('session.execution.started', 1);
+      expect(journal.consume(data.sessionID)).toBe(true);
+      observe('session.inbox.enqueued', 2, { ...data, item: { type: 'user' } });
+      const empty = createInterruptedTurns(file);
+      expect(empty.candidates()).toEqual([]);
+      empty.close();
+      observe('session.execution.started', 3);
+      journal.close();
+      const recovered = createInterruptedTurns(file);
+      expect(recovered.candidates()).toMatchObject([{ sessionId: data.sessionID, startedAt: 300 }]);
+      recovered.close();
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 
   it('sends a continuation to a session that is still idle after the grace period', async () => {

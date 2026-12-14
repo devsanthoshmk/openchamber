@@ -94,6 +94,7 @@ import { runOpenCodeCliUpgrade } from './lib/opencode/cli-upgrade.js';
 import { resolveOpenCodeUpgradeCapability } from './lib/opencode/upgrade-capability.js';
 import { createBootstrapRuntime } from './lib/server-frame/bootstrap-runtime.js';
 import { createSessionRuntime } from './lib/opencode/session-runtime.js';
+import { createInterruptedTurns } from './lib/opencode/interrupted-turns.js';
 import { configureOpenCodeRuntimeProviders, resetOpenCodeRuntimeProviders } from './lib/small-model/client.js';
 import { configureOpenCodeCredentials, openCodeCredentialSource } from './lib/opencode/auth.js';
 import { configureProjectStartCommandSource, openCodeProjectStartCommandSource } from './lib/opencode/project-start-command.js';
@@ -719,6 +720,8 @@ const updateSessionMetadataWith = async (sessionID: string, decide: MetadataDeci
   return result;
 };
 
+const interruptedTurns = createInterruptedTurns(path.join(OPENCHAMBER_DATA_DIR, 'interrupted-turns.sqlite'));
+const canRecoverInterruptedTurns = () => !ENV_SKIP_OPENCODE_START && !isExternalOpenCode && !isShuttingDown;
 const sessionRuntime = createSessionRuntime({
   writeSseEvent,
   getNotificationClients: () => uiNotificationClients,
@@ -726,6 +729,8 @@ const sessionRuntime = createSessionRuntime({
   readTurnStart: (sessionId) => createTurnStartReader({ buildOpenCodeUrl, getOpenCodeAuthHeaders }).readTurnStart(sessionId),
   buildOpenCodeUrl: (...args) => buildOpenCodeUrl(...args),
   getOpenCodeAuthHeaders: () => getOpenCodeAuthHeaders(),
+  interruptedTurns,
+  canRecoverInterruptedTurns,
 });
 
 const getActiveSessionCount = () => sessionRuntime.getActiveSessionCount();
@@ -1429,7 +1434,14 @@ const openCodeWatcherRuntime = createOpenCodeWatcherRuntime({
   getOpenCodeAuthHeaders,
   globalEventHub: globalMessageStreamHub,
   onWirePayload: (payload, { spaceId, nodeId }) => {
-    if (!spaceId && !nodeId) { chatDirectoryCleanupRuntime.observeWirePayload(payload); sessionIndexRuntime.observeWirePayload(payload); }
+    if (!spaceId && !nodeId) {
+      if (!isRecord(payload) || payload.type !== 'session.execution.started' || !isRecord(payload.data)
+        || typeof payload.data.sessionID !== 'string' || !quietCompaction.isQuiet(payload.data.sessionID)) {
+        sessionRuntime.observeInterruptedTurnEvent(payload);
+      }
+      chatDirectoryCleanupRuntime.observeWirePayload(payload);
+      sessionIndexRuntime.observeWirePayload(payload);
+    }
   },
   onDisconnect: () => { desktopUpdateSessions.disconnect(); chatDirectoryCleanupRuntime.onDisconnected(); notificationTriggerRuntime.forgetTurnReplies(); },
   onPayload: (payload, { spaceId, nodeId }) => {

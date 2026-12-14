@@ -1,4 +1,6 @@
 import { createMessageId } from '../dispatch-results/runtime.js';
+import { readInterruptedTurn, type createInterruptedTurns, type InterruptedTurn } from './interrupted-turns.js';
+import { createSessionActivityProbe } from './session-activity.js';
 import { isString } from '../shared/object-guards.js';
 import type { JsonValue } from '../shared/json-values.js';
 
@@ -72,6 +74,8 @@ export interface SessionRuntimeDependencies<Client> {
   buildOpenCodeUrl?: (route: string, prefix: string) => string;
   getOpenCodeAuthHeaders?: () => Record<string, string>;
   fetchImpl?: typeof fetch;
+  interruptedTurns?: ReturnType<typeof createInterruptedTurns>;
+  canRecoverInterruptedTurns?: () => boolean;
 }
 type ActivityPhase = 'busy' | 'idle' | 'cooldown';
 interface Resume {
@@ -82,6 +86,7 @@ interface ResumeCheck {
   timer: ReturnType<typeof setTimeout> | null;
   attempt: number;
   resume: Resume;
+  coldTurn?: InterruptedTurn;
 }
 export interface PendingRequests {
   permissions: EventFields[];
@@ -166,6 +171,8 @@ export const createSessionRuntime = <Client>({
   buildOpenCodeUrl,
   getOpenCodeAuthHeaders,
   fetchImpl = fetch,
+  interruptedTurns,
+  canRecoverInterruptedTurns = () => true,
 }: SessionRuntimeDependencies<Client>) => {
   const sessionActivityPhases = new Map<string, { phase: ActivityPhase; updatedAt: number }>();
   const sessionActivityCooldowns = new Map<string, ReturnType<typeof setTimeout>>();
@@ -512,7 +519,7 @@ export const createSessionRuntime = <Client>({
       },
       body: JSON.stringify({
         id,
-        text: RESTART_RESUME_TEXT,
+        text: RESTART_RESUME_TEXT + ' Verify the outcome of any unfinished tool calls before retrying them.',
         resume: true,
         delivery: 'steer',
         metadata: { notice: 'opencode-restart' },
@@ -530,13 +537,37 @@ export const createSessionRuntime = <Client>({
   const checkRestartResume = (sessionId: string, check: ResumeCheck) => {
     if (restartResumeTimers.get(sessionId) !== check) return;
     const state = sessionStates.get(sessionId);
-    if (!state || state.status === 'busy' || state.status === 'retry') {
+    if ((!state && !check.coldTurn) || state?.status === 'busy' || state?.status === 'retry'
+      || (check.coldTurn && !canRecoverInterruptedTurns())) {
       restartResumeTimers.delete(sessionId);
       return;
     }
     void (async () => {
-      check.resume.attempted = true;
       try {
+        if (check.coldTurn && !check.resume.attempted && buildOpenCodeUrl && getOpenCodeAuthHeaders) {
+          const turn = check.coldTurn;
+          const verdict = await readInterruptedTurn(turn, buildOpenCodeUrl, getOpenCodeAuthHeaders, fetchImpl);
+          const probe = createSessionActivityProbe({ buildOpenCodeUrl, getOpenCodeAuthHeaders, fetchImpl });
+          const active = verdict === 'interrupted'
+            ? await probe.fetchActiveSessionStatuses()
+            : null;
+          const descendant = active && !active[sessionId]
+            ? await probe.hasWorkingDescendants(sessionId, active)
+            : null;
+          if (restartResumeTimers.get(sessionId) !== check) return;
+          if (!canRecoverInterruptedTurns() || !interruptedTurns?.isCandidate(turn) || active?.[sessionId]
+            || descendant === true || pendingRequestsBySession.has(sessionId) || verdict === 'settled') {
+            if (verdict === 'settled' && interruptedTurns?.isCandidate(turn)) interruptedTurns.discard(turn);
+            restartResumeTimers.delete(sessionId);
+            return;
+          }
+          if (!active || descendant === null || verdict === 'unknown') throw new Error('Interrupted turn status is unavailable');
+        }
+        if (!check.resume.attempted && interruptedTurns && canRecoverInterruptedTurns() && !interruptedTurns.consume(sessionId, check.coldTurn)) {
+          restartResumeTimers.delete(sessionId);
+          return;
+        }
+        check.resume.attempted = true;
         await postRestartContinuation(sessionId, check.resume.id);
         if (restartResumeTimers.get(sessionId) !== check) return;
         restartResumeTimers.delete(sessionId);
@@ -557,7 +588,7 @@ export const createSessionRuntime = <Client>({
     })();
   };
 
-  const scheduleRestartResume = (sessionId: string) => {
+  const scheduleRestartResume = (sessionId: string, coldTurn?: ResumeCheck['coldTurn']) => {
     cancelRestartResume(sessionId);
     if (isolatedSessionIds.has(sessionId)) return false;
     if (!buildOpenCodeUrl || !getOpenCodeAuthHeaders) return false;
@@ -567,7 +598,7 @@ export const createSessionRuntime = <Client>({
       resume = { id: createMessageId(Date.now()), attempted: false };
       restartResumes.set(sessionId, resume);
     }
-    const check: ResumeCheck = { timer: null, attempt: 0, resume };
+    const check: ResumeCheck = { timer: null, attempt: 0, resume, ...(coldTurn ? { coldTurn } : {}) };
     restartResumeTimers.set(sessionId, check);
     check.timer = setTimeout(() => checkRestartResume(sessionId, check), RESTART_RESUME_GRACE_MS);
     return true;
@@ -712,9 +743,16 @@ export const createSessionRuntime = <Client>({
       setSessionActivityPhase(sessionId, 'cooldown');
       updateSessionState(sessionId, 'idle', `server-settled-${Date.now()}`);
     }
+    if (!canRecoverInterruptedTurns()) return;
+    for (const turn of interruptedTurns?.candidates() ?? []) {
+      if (!running.has(turn.sessionId) && !restartResumeTimers.has(turn.sessionId)) {
+        scheduleRestartResume(turn.sessionId, turn);
+      }
+    }
   };
 
   const dispose = () => {
+    interruptedTurns?.close();
     clearInterval(cleanupInterval);
     for (const timer of sessionActivityCooldowns.values()) {
       clearTimeout(timer);
@@ -737,6 +775,11 @@ export const createSessionRuntime = <Client>({
   };
 
   return {
+    observeInterruptedTurnEvent(payload: JsonValue) {
+      if (!canRecoverInterruptedTurns()) return;
+      const settledSession = interruptedTurns?.observe(payload);
+      if (settledSession) cancelRestartResume(settledSession);
+    },
     processOpenCodeSsePayload,
     adoptRunningSessions,
     getRunningTurnStart,
