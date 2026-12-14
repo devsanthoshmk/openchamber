@@ -11,7 +11,8 @@ flock -n 9 || exit 0
 # The base is always a published stable release, not the tip of upstream main.
 version=${1:-$(npm view @openchamber/web dist-tags.latest)}
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
-patch_commit=b733445
+# Tip of the recovery commits carried on top of the base release tag.
+patch_commit=d0ba064
 release="$releases/$version-recovery-$patch_commit"
 select_release() {
   if [[ $(readlink "$releases/current" || true) != "$release" ]]; then
@@ -35,7 +36,7 @@ trap cleanup EXIT
 upstream_ref="refs/termux-update/v$version"
 git -C "$source_repo" fetch --no-tags https://github.com/openchamber/openchamber.git "refs/tags/v$version:$upstream_ref"
 git -C "$source_repo" worktree add --detach "$scratch/source" "$upstream_ref"
-git -C "$scratch/source" cherry-pick --no-commit "$patch_commit"
+git -C "$scratch/source" cherry-pick --no-commit "$upstream_ref..$patch_commit"
 
 test_tools="$scratch/test-tools"
 web="$scratch/source/packages/web"

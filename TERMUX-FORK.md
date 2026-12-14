@@ -11,8 +11,8 @@ release tooling. Keep the fork's `main` available for tracking upstream. When
 upstream ships equivalent full-restart recovery, drop the carried patch.
 
 On the phone, `bash scripts/termux-recovery-update.sh` discovers the latest stable
-published `@openchamber/web`, applies the recovery commit to its matching upstream
-tag in a disposable worktree, and runs the recovery tests. It installs the
+published `@openchamber/web`, applies the recovery commits carried on top of its
+matching upstream tag in a disposable worktree, and runs the recovery tests. It installs the
 official package in an isolated directory, replaces just the compiled recovery
 modules, and probes it on a separate local port with disposable OpenChamber and
 OpenCode state. A merge conflict, failed test, or failed startup leaves the
