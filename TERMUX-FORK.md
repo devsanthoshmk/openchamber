@@ -7,8 +7,8 @@ server checks persisted OpenCode state before requesting a continuation in the
 same session. It does not restore a killed shell process or restart Android apps.
 
 The `termux/durable-recovery` branch carries the recovery change and the Termux
-release tooling. Keep the fork's `main` available for tracking upstream. When
-upstream ships equivalent full-restart recovery, drop the carried patch.
+release tooling; the fork's `main` follows that branch. When upstream ships
+equivalent full-restart recovery, drop the carried patch.
 
 On the phone, `bash scripts/termux-recovery-update.sh` discovers the latest stable
 published `@openchamber/web`, applies the recovery commits carried on top of its
